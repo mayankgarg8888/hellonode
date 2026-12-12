@@ -1,5 +1,111 @@
 # Module Notes
 
+---
+
+## Remote State Backend – S3 + DynamoDB
+
+### The problem with local state and concurrent applies
+
+By default Terraform stores state in a local `terraform.tfstate` file on disk.
+If two engineers (or two CI/CD pipeline runs) execute `terraform apply` at the
+same time, **both processes read the same last-known state before either has
+finished writing**. The sequence looks like this:
+
+```
+Engineer A                          Engineer B
+──────────────────────────────────  ──────────────────────────────────
+1. terraform apply
+   reads terraform.tfstate (v1)
+                                    2. terraform apply
+                                       reads terraform.tfstate (v1)
+3. creates web-server (i-aaa)
+   writes terraform.tfstate (v2)
+                                    4. creates web-server (i-bbb)  ← duplicate!
+                                       writes terraform.tfstate (v2)
+                                       (overwrites A's v2 completely)
+```
+
+The result is **state corruption**: Engineer B's write stomps Engineer A's
+write. The state file now records only `i-bbb`, but `i-aaa` is still running
+in AWS with no state entry. Terraform considers it an orphan – it will never
+manage or destroy it, and it silently accumulates cost and drift.
+
+Depending on timing the outcomes can include:
+- **Duplicate resources** – two instances created for the same logical resource.
+- **Lost resources** – one apply's work is invisible to future plans.
+- **Plan/apply disagreements** – Terraform tries to "fix" drift it caused itself.
+- **Secret leakage** – two engineers with local copies of the state file each
+  have a full plaintext copy of all outputs (IPs, passwords, keys).
+
+### How the S3 + DynamoDB backend fixes this
+
+Two mechanisms work together:
+
+#### 1. Shared, versioned state (S3)
+
+The `terraform.tfstate` file lives in S3 instead of on disk.  Every `terraform
+init` after the first one points all operators and all CI runners at the
+**same single source of truth**.  S3 versioning is enabled in the bootstrap
+config, so every successful apply appends a new version; any state can be
+rolled back with `aws s3api get-object --version-id ...`.
+
+#### 2. Atomic state locking (DynamoDB)
+
+Before writing state, the S3 backend performs a **conditional write** to the
+DynamoDB `LockID` item:
+
+```
+terraform apply  →  PutItem LockID="ec2-module/terraform.tfstate"
+                       ConditionExpression: attribute_not_exists(LockID)
+                    ✓ lock acquired → plan → apply → write state → delete lock
+```
+
+If a second operator tries to apply while the lock is held, DynamoDB's
+conditional write **fails**. Terraform immediately surfaces:
+
+```
+Error: Error acquiring the state lock
+
+  Lock Info:
+    ID:        c1f2d3e4-...
+    Path:      ec2-module/terraform.tfstate
+    Operation: OperationTypeApply
+    Who:       engineer-a@hostname
+    Created:   2026-12-12 10:03:21
+```
+
+The second operator must wait until the first apply finishes (lock released) or
+force-unlock after confirming the first run truly died mid-flight
+(`terraform force-unlock <lock-id>`).
+
+#### Summary
+
+| Scenario | Local state | S3 + DynamoDB backend |
+|---|---|---|
+| Two concurrent applies | State corruption, duplicate resources | Second apply blocked until first completes |
+| State shared across team | Manual file copying required | Automatic – everyone uses the same S3 object |
+| State history / rollback | None (file overwritten) | Full version history via S3 versioning |
+| State encryption at rest | Plaintext on disk | AES-256 encrypted in S3 |
+| Audit trail | None | S3 access logs + CloudTrail |
+
+### First-time setup
+
+```bash
+# 1. Create the S3 bucket and DynamoDB table (run once per environment)
+cd terraform-ec2-module/bootstrap/
+terraform init
+terraform apply
+
+# 2. Initialise the main module with the remote backend
+cd ..
+terraform init          # Terraform will offer to migrate existing local state
+terraform plan
+terraform apply
+```
+
+---
+
+
 ## Which instance has `prevent_destroy` and why
 
 The **`db-server`** instance carries the `prevent_destroy = true` lifecycle
