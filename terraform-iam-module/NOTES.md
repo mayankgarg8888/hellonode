@@ -1,5 +1,113 @@
 # IAM Module Notes
 
+---
+
+## Task 4 — CI Least-Privilege Policy
+
+### Policy files
+
+| File | Purpose |
+|---|---|
+| `account-a/ci_policy.json` | The raw policy document — every statement justified below |
+| `account-a/ci_policy.tf` | Terraform that creates the policy, a dedicated `ci-pipeline` group, and attaches it to the `ci` user |
+
+### Why ci is moved out of group1
+
+`group1` carries a broad `Allow *` policy (with only console actions denied).
+Attaching a tight least-privilege policy on top of that would be meaningless —
+the `Allow *` from group1 would already permit everything. So `ci` is moved
+into its own dedicated `ci-pipeline` group that has **only** the
+`CIPipelineLeastPrivilege` policy attached. `engine` remains in group1.
+
+---
+
+### Statement-by-statement justification
+
+#### `ECRAuth` — `ecr:GetAuthorizationToken` on `Resource: "*"`
+
+The Docker CLI calls `aws ecr get-login-password` before every push. This
+action returns a temporary token for authenticating to any ECR registry — it
+does not scope to a specific repository. AWS requires `Resource: "*"` for this
+action; there is no way to restrict it to a single repo. This is a known AWS
+limitation, not a policy looseness.
+
+#### `ECRPushToSpecificRepo` — push actions on one repository ARN
+
+Scoped to `arn:aws:ecr:us-east-1:000000000000:repository/my-app` only.
+
+The push workflow requires this exact sequence of API calls:
+`BatchCheckLayerAvailability` → `InitiateLayerUpload` → `UploadLayerPart` →
+`CompleteLayerUpload` → `PutImage`. All five are included; removing any one
+breaks the push mid-flight. `BatchGetImage`, `GetDownloadUrlForLayer`,
+`DescribeImages`, `DescribeRepositories`, and `ListImages` are included because
+the Docker CLI and many CI tools call them to check whether a layer already
+exists before re-uploading (layer deduplication), and to verify the push
+succeeded. They are read-only actions.
+
+#### `ECSRegisterTaskDefinition` — on `Resource: "*"`
+
+ECS task definitions are not associated with a cluster or service ARN — they
+are account-level resources named by family and revision
+(`arn:aws:ecs:...:task-definition/my-app:42`). AWS does not support scoping
+`ecs:RegisterTaskDefinition` to a specific task definition family ARN at the
+time of registration (you don't know the revision number before you register
+it). `Resource: "*"` is therefore required. `DescribeTaskDefinition` and
+`ListTaskDefinitions` are read-only and needed to confirm the registration
+succeeded and to find the new revision ARN to pass to `UpdateService`.
+
+#### `ECSDeployToSpecificService` — `ecs:UpdateService` + `ecs:DescribeServices` on one service ARN
+
+Scoped to `arn:aws:ecs:us-east-1:000000000000:service/my-cluster/my-app-service`
+only. `UpdateService` is the single call that triggers a new deployment by
+pointing the service at the newly registered task definition revision.
+`DescribeServices` is read-only and needed to poll deployment status (did the
+new tasks reach RUNNING?). No other service in the account can be touched.
+
+#### `ECSDescribeCluster` — read-only on one cluster ARN
+
+Many CI tools call `DescribeClusters` to validate the cluster exists before
+deploying. Scoped to the specific cluster ARN. Read-only.
+
+#### `IAMPassRoleForECS` — `iam:PassRole` on the two ECS task roles, conditioned to `ecs-tasks.amazonaws.com`
+
+`ecs:RegisterTaskDefinition` requires the caller to pass an execution role (and
+optionally a task role) to ECS. Without `iam:PassRole`, the registration call
+fails with `AccessDenied` even though the ECS permissions are present. The
+Condition `iam:PassedToService: ecs-tasks.amazonaws.com` ensures this
+permission can **only** be used to pass roles to ECS — not to EC2, Lambda, or
+any other service. The two ARNs are explicitly named; the ci user cannot pass
+any other role.
+
+#### `S3ReadBuildArtifacts` — read-only on one bucket
+
+Scoped to `arn:aws:s3:::my-app-build-artifacts` and its objects. Five
+read-only actions: `GetObject` (download a file), `GetObjectVersion` (download
+a specific version), `GetObjectTagging` (read tags), `ListBucket` (list
+contents), `GetBucketLocation` (required by the AWS SDK before every bucket
+operation to resolve the correct endpoint). No write, delete, or ACL actions.
+
+---
+
+### What was deliberately left out and why
+
+| Omitted action | Why it was excluded |
+|---|---|
+| `ecr:DeleteRepository`, `ecr:BatchDeleteImage` | CI only needs to push new images, never delete old ones. Deletion should require a human or a separate lifecycle-management role. |
+| `ecr:SetRepositoryPolicy`, `ecr:PutLifecyclePolicy` | Policy and lifecycle changes are infrastructure changes — they belong in Terraform, not in a CI pipeline. |
+| `ecr:CreateRepository` | Repositories are provisioned by Terraform. CI only pushes to an already-existing one. Allowing creation would let a misconfigured pipeline create arbitrary new repos. |
+| `ecs:DeleteService`, `ecs:DeregisterTaskDefinition`, `ecs:StopTask` | Destructive operations. A buggy pipeline should not be able to tear down the service it is deploying to. |
+| `ecs:CreateService`, `ecs:DeleteCluster`, `ecs:CreateCluster` | Infrastructure provisioning. These belong in Terraform, not in a deploy step. |
+| `ecs:RunTask`, `ecs:StartTask` | The CI pipeline deploys via `UpdateService`, not by launching one-off tasks. Granting `RunTask` would allow arbitrary workloads to be launched on the cluster. |
+| `s3:PutObject`, `s3:DeleteObject` | The CI pipeline **reads** build artifacts, it does not produce them in this bucket. Write access is left to the build step that populates the bucket (a separate role). |
+| `s3:PutBucketPolicy`, `s3:PutBucketAcl`, `s3:DeleteBucket` | Bucket management operations. No CI pipeline should be able to modify the security posture of a bucket. |
+| `s3:*` on all buckets | All S3 permissions are scoped to the single named artifact bucket. The ci user cannot list or access any other bucket in the account. |
+| `iam:*` (except the scoped PassRole) | The CI user has no need to create, modify, or inspect IAM resources. The only IAM action needed is the narrowly conditioned `iam:PassRole`. |
+| `sts:AssumeRole` | CI does not need to assume any other role. If OIDC federation were used instead of IAM users, the OIDC token exchange would handle identity — no AssumeRole needed from the user itself. |
+| `logs:*`, `cloudwatch:*` | CI does not need to read or write logs — the ECS agent handles that via the task execution role. Granting it here would expand the blast radius for no benefit. |
+| Wildcard resources (`Resource: "*"`) | Used only where AWS itself requires it (`ecr:GetAuthorizationToken`, `ecs:RegisterTaskDefinition`). Every other statement is scoped to a specific ARN. |
+
+---
+
 ## Module layout
 
 ```
