@@ -1,8 +1,12 @@
 ################################################################################
 # bootstrap/main.tf
 #
-# One-time setup: provisions the S3 bucket and DynamoDB table that the
-# ec2-module backend.tf references.
+# One-time setup: provisions the S3 bucket that the ec2-module backend.tf
+# references for remote state storage and native S3 locking.
+#
+# As of Terraform 1.11, DynamoDB is no longer needed for state locking.
+# S3 native locking (use_lockfile = true) uses S3 conditional writes instead.
+# This bootstrap config therefore only creates the S3 bucket.
 #
 # Run this ONCE before using the main module:
 #   terraform init && terraform apply
@@ -12,7 +16,7 @@
 ################################################################################
 
 terraform {
-  required_version = ">= 1.3.0"
+  required_version = ">= 1.11.0"
 
   required_providers {
     aws = {
@@ -31,7 +35,7 @@ provider "aws" {
 # Variables
 # ---------------------------------------------------------------------------
 variable "aws_region" {
-  description = "AWS region for the state bucket and lock table."
+  description = "AWS region for the state bucket."
   type        = string
   default     = "us-east-1"
 }
@@ -42,14 +46,8 @@ variable "state_bucket_name" {
   default     = "my-terraform-state-bucket-ec2-module"
 }
 
-variable "dynamodb_table_name" {
-  description = "DynamoDB table name for state locking. Must match the dynamodb_table value in backend.tf."
-  type        = string
-  default     = "terraform-state-lock-ec2-module"
-}
-
 # ---------------------------------------------------------------------------
-# S3 bucket – remote state storage
+# S3 bucket – remote state storage + native locking
 # ---------------------------------------------------------------------------
 resource "aws_s3_bucket" "terraform_state" {
   bucket = var.state_bucket_name
@@ -62,7 +60,7 @@ resource "aws_s3_bucket" "terraform_state" {
   tags = {
     Name      = var.state_bucket_name
     ManagedBy = "Terraform-Bootstrap"
-    Purpose   = "Terraform remote state storage"
+    Purpose   = "Terraform remote state storage with native S3 locking"
   }
 }
 
@@ -98,32 +96,7 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "terraform_state" 
 }
 
 # ---------------------------------------------------------------------------
-# DynamoDB table – state locking
-# ---------------------------------------------------------------------------
-resource "aws_dynamodb_table" "terraform_state_lock" {
-  name         = var.dynamodb_table_name
-  billing_mode = "PAY_PER_REQUEST" # no capacity planning needed for lock ops
-  hash_key     = "LockID"          # exact name required by the Terraform S3 backend
-
-  attribute {
-    name = "LockID"
-    type = "S" # String
-  }
-
-  # Protect the lock table itself from accidental deletion.
-  lifecycle {
-    prevent_destroy = true
-  }
-
-  tags = {
-    Name      = var.dynamodb_table_name
-    ManagedBy = "Terraform-Bootstrap"
-    Purpose   = "Terraform state locking"
-  }
-}
-
-# ---------------------------------------------------------------------------
-# Outputs – confirm what was created
+# Outputs
 # ---------------------------------------------------------------------------
 output "state_bucket_name" {
   description = "S3 bucket storing Terraform state."
@@ -133,14 +106,4 @@ output "state_bucket_name" {
 output "state_bucket_arn" {
   description = "ARN of the S3 state bucket."
   value       = aws_s3_bucket.terraform_state.arn
-}
-
-output "dynamodb_table_name" {
-  description = "DynamoDB table used for state locking."
-  value       = aws_dynamodb_table.terraform_state_lock.name
-}
-
-output "dynamodb_table_arn" {
-  description = "ARN of the DynamoDB lock table."
-  value       = aws_dynamodb_table.terraform_state_lock.arn
 }

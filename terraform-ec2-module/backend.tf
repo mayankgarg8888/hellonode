@@ -1,20 +1,23 @@
 ################################################################################
 # backend.tf
 #
-# Configures the S3 remote backend with DynamoDB state locking.
+# Configures the S3 remote backend with native S3 state locking.
+#
+# Requires Terraform >= 1.11.
+# As of Terraform 1.11, the `dynamodb_table` parameter is deprecated.
+# State locking is now handled natively by S3 using conditional writes
+# (introduced by AWS in August 2024). No DynamoDB table is needed.
+# Terraform writes a `.tflock` file alongside the state object in S3;
+# a concurrent apply sees that file and is blocked until the lock is released.
 #
 # IMPORTANT – bootstrap first:
-#   The S3 bucket and DynamoDB table referenced here must exist before you run
-#   `terraform init` with this backend.  Use the companion Terraform config in
-#   the bootstrap/ directory to create them once:
+#   The S3 bucket referenced here must exist before you run `terraform init`.
+#   Use the companion config in the bootstrap/ directory to create it once:
 #
 #     cd bootstrap/
 #     terraform init && terraform apply
 #     cd ..
 #     terraform init          # migrates local state → S3
-#
-# To use a different bucket/table name, change the values below AND the
-# corresponding variables in bootstrap/main.tf to match.
 ################################################################################
 
 terraform {
@@ -32,9 +35,10 @@ terraform {
     encrypt = true
 
     # -------------------------------------------------------------------------
-    # DynamoDB table – provides state locking and consistency checking
-    # The table must have a primary key attribute named exactly "LockID" (String)
+    # Native S3 state locking (replaces deprecated dynamodb_table parameter)
+    # Terraform 1.11+ writes a <key>.tflock object using S3 conditional writes.
+    # A second apply that finds the lock object present is immediately blocked.
     # -------------------------------------------------------------------------
-    dynamodb_table = "terraform-state-lock-ec2-module"
+    use_lockfile = true
   }
 }

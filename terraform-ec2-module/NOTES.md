@@ -2,7 +2,12 @@
 
 ---
 
-## Remote State Backend – S3 + DynamoDB
+## Remote State Backend – S3 with Native Locking
+
+> **Note on `dynamodb_table` deprecation:** As of Terraform 1.11, the
+> `dynamodb_table` backend parameter is deprecated. This module uses
+> `use_lockfile = true` instead, which leverages S3's native conditional
+> writes for locking. No DynamoDB table is required.
 
 ### The problem with local state and concurrent applies
 
@@ -37,31 +42,33 @@ Depending on timing the outcomes can include:
 - **Secret leakage** – two engineers with local copies of the state file each
   have a full plaintext copy of all outputs (IPs, passwords, keys).
 
-### How the S3 + DynamoDB backend fixes this
+### How the S3 backend with native locking fixes this
 
 Two mechanisms work together:
 
 #### 1. Shared, versioned state (S3)
 
-The `terraform.tfstate` file lives in S3 instead of on disk.  Every `terraform
+The `terraform.tfstate` file lives in S3 instead of on disk. Every `terraform
 init` after the first one points all operators and all CI runners at the
-**same single source of truth**.  S3 versioning is enabled in the bootstrap
+**same single source of truth**. S3 versioning is enabled in the bootstrap
 config, so every successful apply appends a new version; any state can be
 rolled back with `aws s3api get-object --version-id ...`.
 
-#### 2. Atomic state locking (DynamoDB)
+#### 2. Native S3 state locking (`use_lockfile = true`)
 
-Before writing state, the S3 backend performs a **conditional write** to the
-DynamoDB `LockID` item:
+Before writing state, Terraform attempts to create a lock file object at
+`ec2-module/terraform.tfstate.tflock` in S3 using an **atomic conditional
+write** (`If-None-Match: *`). S3 only creates the object if it does not already
+exist — this check and write happen atomically at the S3 level.
 
 ```
-terraform apply  →  PutItem LockID="ec2-module/terraform.tfstate"
-                       ConditionExpression: attribute_not_exists(LockID)
-                    ✓ lock acquired → plan → apply → write state → delete lock
+terraform apply  →  PUT terraform.tfstate.tflock  (If-None-Match: *)
+                    ✓ object created → lock acquired
+                    → plan → apply → write state → DELETE .tflock
 ```
 
-If a second operator tries to apply while the lock is held, DynamoDB's
-conditional write **fails**. Terraform immediately surfaces:
+If a second operator runs apply while the lock file exists, S3 rejects the
+conditional write and Terraform immediately surfaces:
 
 ```
 Error: Error acquiring the state lock
@@ -78,20 +85,31 @@ The second operator must wait until the first apply finishes (lock released) or
 force-unlock after confirming the first run truly died mid-flight
 (`terraform force-unlock <lock-id>`).
 
+#### Why `use_lockfile` replaces DynamoDB
+
+| | DynamoDB locking (`dynamodb_table`) | Native S3 locking (`use_lockfile`) |
+|---|---|---|
+| Status | **Deprecated** as of Terraform 1.11 | Current recommended approach |
+| Extra AWS resource | DynamoDB table required | None — lock file lives in the same S3 bucket |
+| Cost | DynamoDB read/write capacity units per lock op | Negligible — S3 PUT/DELETE pricing |
+| Failure modes | DynamoDB outage can block all applies | S3 outage already blocks state reads anyway |
+| Minimum Terraform version | Any | >= 1.11 |
+
 #### Summary
 
-| Scenario | Local state | S3 + DynamoDB backend |
+| Scenario | Local state | S3 + native locking backend |
 |---|---|---|
 | Two concurrent applies | State corruption, duplicate resources | Second apply blocked until first completes |
 | State shared across team | Manual file copying required | Automatic – everyone uses the same S3 object |
 | State history / rollback | None (file overwritten) | Full version history via S3 versioning |
 | State encryption at rest | Plaintext on disk | AES-256 encrypted in S3 |
 | Audit trail | None | S3 access logs + CloudTrail |
+| Extra infrastructure needed | None | S3 bucket only (no DynamoDB table) |
 
 ### First-time setup
 
 ```bash
-# 1. Create the S3 bucket and DynamoDB table (run once per environment)
+# 1. Create the S3 bucket (run once per environment) — no DynamoDB needed
 cd terraform-ec2-module/bootstrap/
 terraform init
 terraform apply
