@@ -2,7 +2,134 @@
 
 ---
 
-## Task 4 — CI Least-Privilege Policy
+## Task 5 — Bug Fix: roleB → roleC Trust Policy
+
+### The broken snippet (as given)
+
+```hcl
+data "aws_iam_policy_document" "roleC_trust" {
+  statement {
+    effect  = "Allow"
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "AWS"
+      identifiers = ["arn:aws:iam::000000000000:user/roleB"]  # BUG 1
+    }
+  }
+}
+
+resource "aws_iam_role" "roleC" {
+  name               = "roleC"
+  assume_role_policy = data.aws_iam_policy_document.roleC_trust.json
+}
+
+resource "aws_iam_role_policy" "roleC_s3" {
+  name = "roleC-s3-access"
+  role = aws_iam_role.roleC.id
+  policy = jsonencode({
+    Version = "2012-10-     # BUG 2 — string broken across lines
+    17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = "s3:*"
+      Resource = "*"
+    }]
+  })
+}
+```
+
+---
+
+### Bug 1 — Wrong principal type in the trust policy: `user/roleB` should be `role/roleB`
+
+**Location:** `data.aws_iam_policy_document.roleC_trust`, inside `identifiers`.
+
+**The broken line:**
+```
+"arn:aws:iam::000000000000:user/roleB"
+```
+
+**The fix:**
+```
+"arn:aws:iam::000000000000:role/roleB"
+```
+
+**Why it was failing:**
+
+IAM ARNs encode the principal *type* in the path segment between the account ID and the name. `user/roleB` and `role/roleB` are entirely different ARNs pointing at entirely different AWS resource types — an IAM user vs. an IAM role. When AWS STS evaluates a cross-account `AssumeRole` call, it looks at the ARN of the actual calling principal and checks whether it matches any entry in the role's trust policy. The calling principal is `arn:aws:iam::000000000000:role/roleB` (a role). The trust policy listed `arn:aws:iam::000000000000:user/roleB` (a user). Those two ARNs do not match — AWS does exact string comparison on ARNs in trust policies. The result is an immediate `AccessDenied` on every `sts:AssumeRole` call, regardless of what permissions roleB has in Account A, because the trust boundary in Account B never opens.
+
+An additional effect: if no IAM user named `roleB` exists in Account A, AWS may also throw a validation warning at policy creation time, or silently store an unresolvable principal — either way, the cross-account assume can never succeed.
+
+---
+
+### Bug 2 — Broken `Version` string in the permissions policy: `"2012-10-17"` split across two lines
+
+**Location:** `resource.aws_iam_role_policy.roleC_s3`, inside the `jsonencode({...})` block.
+
+**The broken lines:**
+```hcl
+Version = "2012-10-
+17"
+```
+
+**The fix:**
+```hcl
+Version = "2012-10-17"
+```
+
+**Why it was failing:**
+
+In HCL, a string literal must open and close on the same line (unless you use a heredoc). The fragment `"2012-10-` closes the string at the quote after `10-`, leaving `17"` as a bare, unquoted token on the next line — this is a **syntax error** and `terraform validate` will refuse to parse the file at all.
+
+Even if the parser somehow accepted it (e.g. in a tool that tried to reconstruct the intent), the resulting JSON would contain `"Version": "2012-10-"` with `17` as a dangling token. AWS IAM recognises only two valid `Version` values:
+
+| Value | Meaning |
+|---|---|
+| `"2012-10-17"` | Current version — supports policy variables like `${aws:username}` |
+| `"2008-10-17"` | Legacy version — no policy variables |
+
+Any other value causes IAM to reject the policy document outright with a `MalformedPolicyDocument` error. The permissions policy would never be created, so roleC would exist as a shell with no permissions — `s3:*` would be denied even after a successful assume.
+
+---
+
+### Fixed snippet
+
+```hcl
+data "aws_iam_policy_document" "roleC_trust" {
+  statement {
+    effect  = "Allow"
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "AWS"
+      identifiers = ["arn:aws:iam::000000000000:role/roleB"]  # FIXED: user/ → role/
+    }
+  }
+}
+
+resource "aws_iam_role" "roleC" {
+  name               = "roleC"
+  assume_role_policy = data.aws_iam_policy_document.roleC_trust.json
+}
+
+resource "aws_iam_role_policy" "roleC_s3" {
+  name = "roleC-s3-access"
+  role = aws_iam_role.roleC.id
+  policy = jsonencode({
+    Version = "2012-10-17"   # FIXED: string is complete on one line
+    Statement = [{
+      Effect   = "Allow"
+      Action   = "s3:*"
+      Resource = "*"
+    }]
+  })
+}
+```
+
+See `account-b/task5_bugfix.tf` for the production-quality fixed version scoped to a specific bucket (using `s3:*` on `Resource = "*"` is itself bad practice — see that file for the correct resource ARN).
+
+---
+
+
 
 ### Policy files
 
