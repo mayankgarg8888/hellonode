@@ -33,7 +33,7 @@ limitation, not a policy looseness.
 
 #### `ECRPushToSpecificRepo` — push actions on one repository ARN
 
-Scoped to `arn:aws:ecr:us-east-1:000000000000:repository/my-app` only.
+Scoped to `arn:aws:ecr:ap-south-1:000000000000:repository/my-app` only.
 
 The push workflow requires this exact sequence of API calls:
 `BatchCheckLayerAvailability` → `InitiateLayerUpload` → `UploadLayerPart` →
@@ -57,7 +57,7 @@ succeeded and to find the new revision ARN to pass to `UpdateService`.
 
 #### `ECSDeployToSpecificService` — `ecs:UpdateService` + `ecs:DescribeServices` on one service ARN
 
-Scoped to `arn:aws:ecs:us-east-1:000000000000:service/my-cluster/my-app-service`
+Scoped to `arn:aws:ecs:ap-south-1:000000000000:service/my-cluster/my-app-service`
 only. `UpdateService` is the single call that triggers a new deployment by
 pointing the service at the newly registered task definition revision.
 `DescribeServices` is read-only and needed to poll deployment status (did the

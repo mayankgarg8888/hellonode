@@ -26,7 +26,7 @@
         "ecr:DescribeRepositories",
         "ecr:ListImages"
       ],
-      "Resource": "arn:aws:ecr:us-east-1:000000000000:repository/my-app"
+      "Resource": "arn:aws:ecr:ap-south-1:000000000000:repository/my-app"
     },
 
     {
@@ -47,7 +47,7 @@
         "ecs:UpdateService",
         "ecs:DescribeServices"
       ],
-      "Resource": "arn:aws:ecs:us-east-1:000000000000:service/my-cluster/my-app-service"
+      "Resource": "arn:aws:ecs:ap-south-1:000000000000:service/my-cluster/my-app-service"
     },
 
     {
@@ -56,7 +56,7 @@
       "Action": [
         "ecs:DescribeClusters"
       ],
-      "Resource": "arn:aws:ecs:us-east-1:000000000000:cluster/my-cluster"
+      "Resource": "arn:aws:ecs:ap-south-1:000000000000:cluster/my-cluster"
     },
 
     {

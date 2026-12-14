@@ -203,7 +203,7 @@ on the new one, then run `terraform plan` to confirm the change.
 ## Region / AMI note
 
 The AMI IDs in `terraform.tfvars` are Amazon Linux 2023 images valid for
-**us-east-1** as of this writing.  For other regions, replace the AMI IDs with
+**ap-south-1** as of this writing.  For other regions, replace the AMI IDs with
 region-specific equivalents.  You can look them up with:
 
 ```bash

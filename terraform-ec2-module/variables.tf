@@ -75,5 +75,5 @@ variable "global_tags" {
 variable "aws_region" {
   description = "AWS region where instances are launched.  Used only for documentation/outputs."
   type        = string
-  default     = "us-east-1"
+  default     = "ap-south-1"
 }

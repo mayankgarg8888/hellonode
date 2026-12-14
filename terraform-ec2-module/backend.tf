@@ -27,7 +27,7 @@ terraform {
     # -------------------------------------------------------------------------
     bucket = "my-terraform-state-bucket-ec2-module"   # must be globally unique
     key    = "ec2-module/terraform.tfstate"            # path inside the bucket
-    region = "us-east-1"
+    region = "ap-south-1"
 
     # -------------------------------------------------------------------------
     # Encryption at rest – always enable for state files (they contain secrets)

@@ -23,7 +23,7 @@ terraform {
 }
 
 provider "aws" {
-  region = "us-east-1"
+  region = "ap-south-1"
 
   # In a real multi-account setup you would use an assume_role block here:
   # assume_role { role_arn = "arn:aws:iam::000000000000:role/TerraformDeployer" }

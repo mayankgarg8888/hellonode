@@ -5,11 +5,11 @@
 # root volume size, and key pair.  Every instance is tagged with Name,
 # Environment, and Owner.
 #
-# AMI IDs below are Amazon Linux 2023 (us-east-1) – replace for other regions.
+# AMI IDs below are Amazon Linux 2023 (ap-south-1) – replace for other regions.
 # Key pair names must already exist in the target AWS account/region.
 ################################################################################
 
-aws_region = "us-east-1"
+aws_region = "ap-south-1"
 
 global_tags = {
   Project    = "multi-instance-demo"
@@ -25,7 +25,7 @@ instances = {
   # -------------------------------------------------------------------------
   "web-server" = {
     instance_type    = "t3.micro"
-    ami              = "ami-0c02fb55956c7d316"   # Amazon Linux 2023 – us-east-1
+    ami              = "ami-0c02fb55956c7d316"   # Amazon Linux 2023 – ap-south-1
     key_name         = "web-keypair"
 
     root_volume_type = "gp3"
